@@ -1,0 +1,180 @@
+#!/bin/sh
+# Build every per-KMI sgpatch asset and stage it into the app.
+#
+#   sh build-assets.sh            build all three, verify, copy into assets/
+#   sh build-assets.sh --check    verify the shipped assets only (no build)
+#
+# One build per KMI (android12-5.10, android14-6.1, android15-6.6): the KMI
+# fixes the module ABI, so the tree's patch level is not a build axis
+# (secureguard-patch-plan.md §15). Every build is checked before it is staged:
+# `.gnu.linkonce.this_module` must equal the size in that line's retail guard
+# module — the check that caught the 1024-vs-1088 config mistake.
+#
+# Inputs are bytes on disk in this workspace (gitignored), so this is a rebuild
+# recipe, not a hermetic build:
+#   external/ack-{5.10.246,6.1.138,6.6.66}              ACK source trees
+#   external/test-kernels/<release>/Image-<release>     target configs (IKCONFIG)
+#   external/port/.../*.ko                              retail guard, layout truth
+#
+# The 6.1 tree in this workspace carries an in-tree build, which kbuild refuses
+# to combine with O=; a detached worktree at the same commit is created under
+# $BUILD_ROOT instead of cleaning the original (it holds older artifacts).
+#
+# Host note: no libelf headers here, so CONFIG_DEBUG_INFO_BTF is turned off in
+# the 6.1 target config (the kernel's `prepare` would build resolve_btfids);
+# the struct module layout is forced by the -DCONFIG_DEBUG_INFO_BTF_MODULES
+# KCFLAGS build.sh already passes.
+set -eu
+
+CHECK=0
+if [ "${1:-}" = "--check" ]; then CHECK=1; fi
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+APP=$(cd "$HERE/../.." && pwd)
+REPO=$(cd "$APP/../.." && pwd)
+ASSETS=$APP/app/src/main/assets/modules
+BUILD_ROOT=${BUILD_ROOT:-/tmp/sgpatch-builds}
+ONDK=$HOME/Android/ondk/r30.1/toolchains/llvm/prebuilt/linux-x86_64/bin
+
+READELF=$ONDK/llvm-readelf
+if [ ! -x "$READELF" ]; then READELF=$(command -v llvm-readelf || command -v readelf); fi
+
+IKCONFIG="$REPO/external/ack-6.6.66/scripts/extract-ikconfig"
+fail=0
+
+this_module() {
+    "$READELF" -S -W "$1" 2>/dev/null |
+        awk '$2 == ".gnu.linkonce.this_module" { print $6; exit }'
+}
+
+row() {
+    printf '%-20s %-10s %-10s %-12s %s\n' "$1" "$2" "$3" "$4" "$5"
+}
+
+# clean_tree <label> <tree>: a tree kbuild accepts for an O= build.
+clean_tree() {
+    ct_label=$1
+    ct_tree=$2
+    if [ -f "$ct_tree/.config" ] || [ -d "$ct_tree/include/generated" ]; then
+        ct_wt=$BUILD_ROOT/src-$ct_label
+        if [ ! -d "$ct_wt" ]; then
+            mkdir -p "$BUILD_ROOT"
+            # A worktree whose directory a rebooted /tmp removed is still
+            # registered; prune before adding or the add refuses.
+            git -C "$ct_tree" worktree prune >/dev/null 2>&1 || true
+            git -C "$ct_tree" worktree add --detach "$ct_wt" "$(git -C "$ct_tree" rev-parse HEAD)" >/dev/null 2>&1 ||
+                { echo "cannot create a clean worktree of $ct_tree" >&2; exit 1; }
+        fi
+        echo "$ct_wt"
+    else
+        echo "$ct_tree"
+    fi
+}
+
+# config_from_image <image> <out> [strip]: IKCONFIG out of a target Image.
+config_from_image() {
+    ci_img=$1
+    ci_out=$2
+    ci_strip=${3:-keep}
+    if [ ! -f "$ci_img" ]; then echo "no Image: $ci_img" >&2; exit 1; fi
+    if [ ! -x "$IKCONFIG" ]; then echo "no extract-ikconfig: $IKCONFIG" >&2; exit 1; fi
+    "$IKCONFIG" "$ci_img" >"$ci_out"
+    if [ ! -s "$ci_out" ]; then echo "empty config from $ci_img" >&2; exit 1; fi
+    if [ "$ci_strip" = strip ]; then
+        sed -i \
+            -e 's/^CONFIG_DEBUG_INFO_BTF=y/# CONFIG_DEBUG_INFO_BTF is not set/' \
+            -e 's/^CONFIG_DEBUG_INFO_BTF_MODULES=y/# CONFIG_DEBUG_INFO_BTF_MODULES is not set/' \
+            "$ci_out"
+    fi
+}
+
+# verify <kmi> <ko> <vendor-ko> [dest]: layout against the retail module; copy
+# to dest when it matches. A missing vendor blob is a warning, not a failure —
+# the bytes are gitignored and may not exist on another machine.
+verify() {
+    v_kmi=$1
+    v_ko=$2
+    v_vendor=$3
+    v_dest=${4:-}
+    v_ours=$(this_module "$v_ko")
+    if [ ! -f "$v_vendor" ]; then
+        row "$v_kmi" "$v_ours" "?" "warn" "no retail module to compare"
+    else
+        v_theirs=$(this_module "$v_vendor")
+        if [ "$v_ours" = "$v_theirs" ]; then
+            row "$v_kmi" "$v_ours" "$v_theirs" "ok" "$(basename "${v_dest:-$v_ko}")"
+        else
+            row "$v_kmi" "$v_ours" "$v_theirs" "MISMATCH" "not staged"
+            fail=1
+            return 1
+        fi
+    fi
+    if [ -n "$v_dest" ]; then cp "$v_ko" "$v_dest"; fi
+}
+
+# one <kmi> <tree> <image|-> <config> <localversion> <vendor-ko> [strip]
+one() {
+    o_kmi=$1
+    o_tree=$2
+    o_img=$3
+    o_cfg=$4
+    o_lv=$5
+    o_vendor=$6
+    o_strip=${7:-keep}
+    o_asset=$ASSETS/sgpatch-$o_kmi.ko
+
+    if [ "$CHECK" -eq 1 ]; then
+        if [ ! -f "$o_asset" ]; then
+            row "$o_kmi" "-" "$(this_module "$o_vendor")" "MISSING" "no asset"
+            fail=1
+            return 0
+        fi
+        verify "$o_kmi" "$o_asset" "$o_vendor"
+        return 0
+    fi
+
+    o_cfgfile=$o_cfg
+    if [ "$o_img" != "-" ]; then
+        o_cfgfile=$BUILD_ROOT/config-$o_kmi.txt
+        config_from_image "$o_img" "$o_cfgfile" "$o_strip"
+    fi
+    o_src=$(clean_tree "$o_kmi" "$o_tree")
+    echo "===== $o_kmi: building from $o_src"
+    if ! sh "$HERE/build.sh" "$o_src" "$o_cfgfile" "$o_lv" "$BUILD_ROOT/$o_kmi" >"$BUILD_ROOT/$o_kmi.log" 2>&1; then
+        echo "===== $o_kmi: BUILD FAILED (see $BUILD_ROOT/$o_kmi.log)" >&2
+        tail -5 "$BUILD_ROOT/$o_kmi.log" | sed 's/^/    /' >&2
+        fail=1
+        return 0
+    fi
+    o_ko=$BUILD_ROOT/$o_kmi/sgpatch-stripped.ko
+    if [ ! -f "$o_ko" ]; then o_ko=$BUILD_ROOT/$o_kmi/sgpatch.ko; fi
+    verify "$o_kmi" "$o_ko" "$o_vendor" "$o_asset"
+}
+
+echo "kmi                  this_mod   vendor     result       asset"
+
+one android12-5.10 \
+    "$REPO/external/ack-5.10.246" - \
+    "$REPO/external/port/gki-246/config-5.10.246.txt" \
+    -android12-9-o-gb00bae9944f9 \
+    "$REPO/external/port/ppj110-f10-guard-2026-11-27/modules/oplus_security_guard.ko"
+
+one android14-6.1 \
+    "$REPO/external/ack-6.1.138" \
+    "$REPO/external/test-kernels/6.1.134-android14-11-o-gd252f36df142/Image-6.1.134-android14-11-o-gd252f36df142" \
+    - "" \
+    "$REPO/external/port/oplus-secureguard-2026-11-22/oplus_secure_guard.ko" strip
+
+one android15-6.6 \
+    "$REPO/external/ack-6.6.66" \
+    "$REPO/external/test-kernels/6.6.66-android15-8-g29d86c5fc9dd-abogki428889875-4k/Image-6.6.66-android15-8-g29d86c5fc9dd-abogki428889875-4k" \
+    - -android15-8-g29d86c5fc9dd-abogki428889875-4k \
+    "$REPO/external/port/secureguard-patch-device-2026-11-27/modules/oplus_secure_guard_new-retail.ko"
+
+echo
+sha256sum "$ASSETS"/sgpatch-*.ko 2>/dev/null || true
+if [ "$fail" -ne 0 ]; then
+    echo "RESULT: FAIL" >&2
+    exit 1
+fi
+echo "RESULT: OK"

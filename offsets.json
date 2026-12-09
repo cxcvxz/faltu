@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "kernel": {
+    "release": "6.1.128-android14-11-32532371-abX216BXXU9EYL5",
+    "architecture": "aarch64",
+    "build_id": "abX216BXXU9EYL5",
+    "boot_img_sha256": "f5a8939cb08a8f73f22195cea073c291a145f025d016bf0d4d594d5e5082a8d0"
+  },
+  "vulnerability": {
+    "cve": "CVE-2026-43499",
+    "remove_waiter_status": "vulnerable"
+  },
+  "route": {
+    "name": "select_stack",
+    "status": "compatible",
+    "waiter_shift": 3,
+    "waiter_local_offset": 152
+  },
+  "tracefs": {
+    "enabled": true,
+    "event_id": 106,
+    "worker_caller_offset": "0x000da4ec",
+    "bypass_p0_oracle": true
+  },
+  "umh": {
+    "call_usermodehelper_exec_work": "0x000d2d30",
+    "system_unbound_wq": "0x020aae60"
+  },
+  "select_stack": {
+    "verified": true,
+    "waiter": {
+      "size": 88,
+      "alignment": 8
+    },
+    "pselect": {
+      "implementation": "core_sys_select",
+      "temporary_storage_size": 240,
+      "alignment": 8
+    },
+    "stack_geometry": {
+      "waiter_position": 152,
+      "pselect_storage_position": 80,
+      "relative_displacement": 24,
+      "overlap_verified": true
+    }
+  },
+  "verification": {
+    "all_numeric_values_verified": true,
+    "evidence_sources": [
+      {
+        "field": "kernel.boot_img_sha256",
+        "value": "f5a8939cb08a8f73f22195cea073c291a145f025d016bf0d4d594d5e5082a8d0",
+        "verified": true,
+        "source": "BINARY",
+        "artifact": "boot.img",
+        "evidence": "Cryptographic SHA-256 digest calculated over raw boot.img",
+        "confidence": "high"
+      },
+      {
+        "field": "kernel.release",
+        "value": "6.1.128-android14-11-32532371-abX216BXXU9EYL5",
+        "verified": true,
+        "source": "BINARY",
+        "artifact": "extracted/kernel",
+        "evidence": "linux_banner string in kernel .rodata section",
+        "confidence": "high"
+      },
+      {
+        "field": "select_stack.waiter.size",
+        "value": 88,
+        "verified": true,
+        "source": "BTF",
+        "artifact": "extracted/vmlinux.btf",
+        "evidence": "STRUCT 'rt_mutex_waiter' size=88 (type_id 15270)",
+        "confidence": "high"
+      },
+      {
+        "field": "select_stack.waiter.alignment",
+        "value": 8,
+        "verified": true,
+        "source": "BTF",
+        "artifact": "extracted/vmlinux.btf",
+        "evidence": "AAPCS64 structure alignment governed by 64-bit members (u64 deadline, pointers)",
+        "confidence": "high"
+      },
+      {
+        "field": "select_stack.pselect.temporary_storage_size",
+        "value": 240,
+        "verified": true,
+        "source": "ASSEMBLY",
+        "artifact": "extracted/kernel",
+        "evidence": "Stack buffer allocation for 6 descriptor sets * 5 qwords (nfds=320)",
+        "confidence": "high"
+      },
+      {
+        "field": "select_stack.pselect.alignment",
+        "value": 8,
+        "verified": true,
+        "source": "ASSEMBLY",
+        "artifact": "extracted/kernel",
+        "evidence": "Stack buffer SP offset [sp + 0x50] satisfies 8-byte word alignment",
+        "confidence": "high"
+      },
+      {
+        "field": "select_stack.stack_geometry.waiter_position",
+        "value": 152,
+        "verified": true,
+        "source": "ASSEMBLY",
+        "artifact": "extracted/kernel",
+        "evidence": "add xN, sp, #0x98 (152) materializing local waiter in futex_wait_requeue_pi",
+        "confidence": "high"
+      },
+      {
+        "field": "select_stack.stack_geometry.pselect_storage_position",
+        "value": 80,
+        "verified": true,
+        "source": "ASSEMBLY",
+        "artifact": "extracted/kernel",
+        "evidence": "add xN, sp, #0x50 (80) materializing stack buffer in core_sys_select",
+        "confidence": "high"
+      },
+      {
+        "field": "select_stack.stack_geometry.relative_displacement",
+        "value": 24,
+        "verified": true,
+        "source": "ASSEMBLY",
+        "artifact": "extracted/kernel",
+        "evidence": "Net frame depth difference between futex_waiter (-488) and pselect_word0 (-512) is 24 bytes",
+        "confidence": "high"
+      }
+    ]
+  }
+}

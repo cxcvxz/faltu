@@ -1,0 +1,24 @@
+/ghostlock
+local.properties
+.gradle/
+.idea/
+.kotlin/
+cmake-build-*/
+*.iml
+app/build/
+libghostlock.so
+libghostlock32.so
+libextract.so
+libdfprobe.so
+libtimer.so
+build/
+/.build/
+.DS_Store
+__pycache__
+/devices
+target/
+*.jks
+*.keystore
+/.codex/
+/src/.codex/config.toml
+/ghostlock *
