@@ -51,6 +51,7 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
          * bounds a wedged run, it never bounds a legitimate park (the park
          * has already produced its marker by then). */
         const val TIMER_TIMEOUT_MS = 10L * 60 * 1000
+        const val EYL5_RELEASE = "6.1.128-android14-11-32532371-abX216BXXU9EYL5"
     }
 
     /**
@@ -509,6 +510,13 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
         require(mode == "probe" || mode == "fake" || mode == "zero" || mode == "kdp") {
             "unknown timer mode: $mode"
         }
+        val umhRootLib = File(context.applicationInfo.nativeLibraryDir, "libumhroot.so")
+        if (mode != "probe" &&
+            Os.uname().release == EYL5_RELEASE &&
+            umhRootLib.isFile
+        ) {
+            return runEyl5UmhRootBlocking(umhRootLib, targets, callback)
+        }
         val binary = File(context.applicationInfo.nativeLibraryDir, "libtimer.so")
         require(binary.isFile) { "missing timer binary: ${binary.absolutePath}" }
         val workDir = File("/data/local/tmp/ghostlock-app").apply {
@@ -647,11 +655,113 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
                 TimerVerdict.NotStarted -> "not started; the boot is unchanged"
                 else -> "the tool exited; reboot before retrying"
             }
-            callback.onLog("<b> timer verdict=$outcome ($note)")
-            return outcome
+        callback.onLog("<b> timer verdict=$outcome ($note)")
+        return outcome
         } finally {
             runCatching { File(workDir, "timer-verdict.fifo").delete() }
         }
+    }
+
+    /**
+     * Verified EYL5 path: runs the gta9p-ksu `umh-root umhpipe` binary directly,
+     * staging the selected ksud into `/data/local/tmp/samtimer/ksud` and
+     * streaming both stdout and `/data/local/tmp/samtimer/umh-kdp.log`.
+     */
+    private fun runEyl5UmhRootBlocking(
+        umhRootLib: File,
+        targets: Array<String>,
+        callback: IGhostlockCallback,
+    ): Int {
+        val samtimerDir = File("/data/local/tmp/samtimer").apply {
+            require(isDirectory || mkdirs()) { "cannot create $absolutePath" }
+        }
+        runCatching { Os.chmod(samtimerDir.absolutePath, 493) } // 0755
+
+        val ksudDest = File(samtimerDir, "ksud")
+        val plan = HandoffWire.decodeAll(targets.toList())
+        val staged = if (plan.isNotEmpty()) stageHandoffTargets(plan, samtimerDir, callback) else emptyList()
+        val ksuTarget = staged.firstOrNull { it.manager is RootManager.Ksu }
+        if (ksuTarget != null) {
+            val stagedFile = File(ksuTarget.source)
+            if (stagedFile.absolutePath != ksudDest.absolutePath) {
+                ksudDest.delete()
+                stagedFile.inputStream().use { input -> ksudDest.outputStream().use { input.copyTo(it) } }
+            }
+            runCatching { Os.chmod(ksudDest.absolutePath, 493) }
+            File(samtimerDir, "ksu_pkg").writeText(ksuTarget.manager.packageName)
+            callback.onLog("<s> eyl5: staged ksud for ${ksuTarget.manager.packageName}")
+        } else {
+            require(ksudDest.isFile) { "missing ksud at ${ksudDest.absolutePath}" }
+            runCatching { Os.chmod(ksudDest.absolutePath, 493) }
+            callback.onLog("<s> eyl5: using pre-staged ${ksudDest.absolutePath}")
+        }
+
+        val umhBin = File(samtimerDir, "umh-root")
+        umhBin.delete()
+        umhRootLib.inputStream().use { input -> umhBin.outputStream().use { input.copyTo(it) } }
+        runCatching { Os.chmod(umhBin.absolutePath, 493) }
+
+        val kdpLog = File(samtimerDir, "umh-kdp.log").apply { delete() }
+        File(samtimerDir, "mount_err").delete()
+        val logFile = File(samtimerDir, "umh-root-${System.currentTimeMillis()}.log")
+
+        callback.onLog("<s> Shizuku ready: uid=${Process.myUid()} Seccomp=0")
+        callback.onLog("<b> starting eyl5 umh-root: ${umhBin.absolutePath} umhpipe")
+
+        val process = ProcessBuilder(umhBin.absolutePath, "umhpipe")
+            .directory(samtimerDir)
+            .redirectErrorStream(true)
+            .redirectOutput(logFile)
+            .start()
+
+        val logOffset = java.util.concurrent.atomic.AtomicLong(0)
+        val kdpOffset = java.util.concurrent.atomic.AtomicLong(0)
+        val tailer = Thread({
+            tailTimerLog(logFile, callback, logOffset)
+        }, "ghostlock-eyl5-tailer").apply {
+            isDaemon = true
+            start()
+        }
+        val kdpTailer = Thread({
+            tailTimerLog(kdpLog, callback, kdpOffset)
+        }, "ghostlock-eyl5-kdp-tailer").apply {
+            isDaemon = true
+            start()
+        }
+
+        var outcome = TimerVerdict.NoVerdict
+        val deadline = System.currentTimeMillis() + TIMER_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            val outText = runCatching { if (logFile.isFile) logFile.readText() else "" }.getOrDefault("")
+            val kdpText = runCatching { if (kdpLog.isFile) kdpLog.readText() else "" }.getOrDefault("")
+            if (outText.contains("KSU_LOADED") || kdpText.contains("[ksu] module live")) {
+                outcome = TimerVerdict.Success
+                break
+            }
+            if (outText.contains("KSU_MISSING") || outText.contains("parking without reap")) {
+                outcome = TimerVerdict.ParkedFailure
+                break
+            }
+            if (!process.isAlive) {
+                val exit = process.exitValue()
+                outcome = if (exit == 0 && (outText.contains("KSU_LOADED") || kdpText.contains("[ksu] module live"))) {
+                    TimerVerdict.Success
+                } else {
+                    TimerVerdict.ParkedFailure
+                }
+                break
+            }
+            Thread.sleep(200)
+        }
+        Thread.sleep(300)
+        tailer.interrupt()
+        kdpTailer.interrupt()
+        tailer.join(1000)
+        kdpTailer.join(1000)
+        drainTimerLog(logFile, callback, logOffset)
+        drainTimerLog(kdpLog, callback, kdpOffset)
+        callback.onLog("<b> eyl5 umh-root verdict=$outcome")
+        return outcome
     }
 
     /** Reads the tool's stderr: one verdict record, other lines passed through. */

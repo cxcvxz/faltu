@@ -192,12 +192,19 @@ tasks.named("preBuild") {
  * APK/AAB. Keeping it off preBuild means pure JVM unit tests
  * (:app:testDebugUnitTest) no longer build the native binaries, so a developer
  * machine without the NDK / aarch64 Rust target can still run them. */
+val hasCargo = System.getenv("PATH").orEmpty()
+    .split(File.pathSeparator)
+    .any { File(it, "cargo").let { f -> f.isFile && f.canExecute() } } ||
+    File(System.getProperty("user.home"), ".cargo/bin/cargo").let { it.isFile && it.canExecute() }
+
 tasks.matching { task ->
     (task.name.startsWith("merge") && task.name.endsWith("JniLibFolders")) ||
         (task.name.startsWith("merge") && task.name.endsWith("NativeLibs"))
 }.configureEach {
     dependsOn(rootProject.tasks.named("prepareGhostlockJniLibs"))
-    dependsOn(rootProject.tasks.named("prepareGhostlockExtractJniLibs"))
+    if (hasCargo) {
+        dependsOn(rootProject.tasks.named("prepareGhostlockExtractJniLibs"))
+    }
 }
 
 dependencies {
