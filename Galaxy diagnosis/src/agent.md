@@ -1,0 +1,1 @@
+git clone https://github.com/cxcvxz/gta9p/tree/main/gta9p-ksu adapt it to  the device /workspaces/faltu/device_gta9p_X216BXXU9EYL5/. profile nad rebuild

@@ -162,4 +162,24 @@ Per [`PORTING.md`](file:///home/ubuntu/faltu/Galaxy%20diagnosis/docs/PORTING.md)
 
 * **Confidence:** **High**
 * **Conclusion Summary:**
-  All required prerequisites for the `select_stack` path and firmware profile parameters (`P0_KERNEL_PHYS_LOAD = 0x80080000`, `waiter_shift = 1`, $\Delta = 24$ bytes) are independently established by direct evidence from the extracted kernel image, BTF type table, and instruction-level disassembly of both the kernel and `LinuxLoader.efi`. The generated [`offsets.json`](file:///home/ubuntu/faltu/offsets.json) contains strictly verified facts without assumptions or borrowed data.
+  All required prerequisites for the `select_stack` path and firmware profile parameters (`waiter_shift = 1`, $\Delta = 24$ bytes) are independently established by direct evidence from the extracted kernel image, BTF type table, and instruction-level disassembly of both the kernel and `LinuxLoader.efi`.
+
+---
+
+## 8. Live Device Verification (`adb shell su`, `SM-X216B` / `X216BXXU9EYL5`)
+
+Verified directly on the running `SM-X216B` (`gta9p`, `6.1.128-android14-11-32532371-abX216BXXU9EYL5`):
+
+- **Capabilities**: `CapEff: 000001ffffffffff`
+- **Physical layout (`/proc/iomem`)**:
+  - First `System RAM`: `0x80600000–0x806fffff` (`MEMSTART_ADDR = 0x80000000`)
+  - `Kernel code`: `0xa0010000–0xa1c6ffff` (confirms `KERNEL_PHYS_LOAD = 0xa0000000`, `slide = 0x0` on captured boot)
+  - `Kernel data`: `0xa20a0000–0xa253ffff`
+- **Live `/proc/kallsyms` (`_text = 0xffffffc008000000`)**:
+  - `_stext = 0xffffffc008010000`, `call_usermodehelper_exec_work = 0xffffffc0080d2d30` (`+0x000d2d30`)
+  - `defex_get_features = 0xffffffc008680d18` (`+0x00680d18`), `anon_pipe_buf_ops = 0xffffffc009166290` (`+0x01166290`)
+  - `memstart_addr = 0xffffffc009640d00`, `kmalloc_caches = 0xffffffc009640ff8` (`+0x01640ff8`), `creds_fast_hash_ready = 0xffffffc00964ba88` (`+0x0164ba88`)
+  - `system_unbound_wq = 0xffffffc00a0aae60` (`+0x020aae60`), `init_task = 0xffffffc00a0bf680` (`+0x020bf680`), `init_cred = 0xffffffc00a0d1b28` (`+0x020d1b28`)
+  - `root_task_group = 0xffffffc00a2a9d80` (`+0x022a9d80`), `selinux_state = 0xffffffc00a37df78` (`+0x0237df78`)
+- **SLUB (`/proc/slabinfo`)**: `posix_timers_cache = 264`, `task_struct = 4800`, `cred_jar = 192`, `mm_struct = 1024`, `kmalloc-2k = 2048`
+- **Tracefs & KernelSU**: `events/kmem/kmem_cache_alloc/id = 258`, `kernelsu` loaded (`212992`), SELinux `Enforcing`
