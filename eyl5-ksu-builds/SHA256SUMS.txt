@@ -1,0 +1,6 @@
+e505404fde3c588b02428906ea78a92bf6ca1faee7ed3332cf86145f474c7fb7  bakasu-v1.0.0/android14-6.1_kernelsu.ko
+8db5580ba1e8f2814dea24962eb6ad06fad6c8f38d6a8cfcb0d58a6d02e48922  bakasu-v1.0.0/ksud
+338fb225a33883e5bc486c016b5ae95f6bdd80668e4a59f5d802a1db8a7f70a3  kernelsu-next-v3.4.2/android14-6.1_kernelsu.ko
+3c97d424898aef352434429ce69fab6c8d5e9214966d9090b42c14383130ee55  kernelsu-next-v3.4.2/ksud
+dfa96f70517e76117dea8d69f6bd3defc08cf74f822e9349b383d2ff78314188  kernelsu-v3.3.2/android14-6.1_kernelsu.ko
+0f96dd0b74f53dc336b8142a39e080bd717c0d7df156528dbeac3d0f4c679fc5  kernelsu-v3.3.2/ksud

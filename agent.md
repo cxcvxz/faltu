@@ -1,0 +1,2 @@
+ task sine this frozen working we can fork the https://github.com/Haoyu-UT/sesame-root/tree/document into new clean x216b-experiment repo  use its ui and working components
+  and add our working method or jni or whatver plus native shizuku route build in profile and ksud as sesame alreadys uports mst of things
