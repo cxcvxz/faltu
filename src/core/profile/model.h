@@ -133,6 +133,10 @@ namespace ghostlock::profile {
          * cleared between W1 (SELinux permissive) and W2 (cred overwrite). */
         uint64_t defex_features = 0;
         uint64_t defex_creds_ready = 0;
+        /* Optional: image offset of DEFEX `creds_hash`, the two-tier stored
+         * credential table (`creds_hash` = tier2, tier1 begins +0x40000).
+         * 0 when absent on non-Samsung kernels. */
+        uint64_t defex_creds_hash = 0;
     };
 
     struct KernelMisc {

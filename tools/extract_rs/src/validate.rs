@@ -35,9 +35,11 @@ const SYMBOL_KEYS: &[&str] = &[
     "selinux_state", "selinux_blob_sizes", "security_hook_heads", "nf_logger",
     "loggers_0_1", "boot_id", "panic_on_warn", "root_user", "init_user_ns",
     "init_ucounts", "init_groups", "sig_enforce", "kptr_restrict",
-    "defex_features", "defex_creds_ready",
+    "defex_features", "defex_creds_ready", "defex_creds_hash",
 ];
-const OPTIONAL_SYMBOL_KEYS: &[&str] = &["kptr_restrict", "defex_features", "defex_creds_ready"];
+const OPTIONAL_SYMBOL_KEYS: &[&str] = &[
+    "kptr_restrict", "defex_features", "defex_creds_ready", "defex_creds_hash",
+];
 const STRUCT_KEYS: &[&str] = &["task", "cred", "waiter", "rt_mutex", "selinux_state"];
 const TASK_KEYS: &[&str] = &[
     "prio", "normal_prio", "sched_task_group", "pi_lock", "pi_waiters",

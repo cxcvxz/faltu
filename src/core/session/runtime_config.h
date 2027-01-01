@@ -137,6 +137,7 @@ namespace ghostlock::config {
          * refuses the run before this point, so an empty list is a bug, not a
          * case to guess at. */
         std::vector<std::string> handoff_targets;
+        std::string eyl5_ksud_package;
         /* GHOSTLOCK_MODULE: the staged per-kernel module for the module
          * pipeline; empty on the W1 pipelines (W1 already made the device
          * permissive). */

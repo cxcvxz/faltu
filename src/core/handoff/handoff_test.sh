@@ -62,7 +62,10 @@ EOF
 # Stub ksud: records its arguments, prints the late-load usage the interface
 # probe requires, answers boot-info with HARNESS_KSU_KMI, and marks readiness
 # on the real late-load only. HARNESS_KSU_NO_INTERFACE=1 models a token-only
-# candidate: --help exits 1 with no usage.
+# candidate: --help exits 1 with no usage. HARNESS_KSU_KILL_HELP=N makes the
+# first N `late-load --help` probes die like the guard's SIGKILL (exit 137) and
+# answer nothing: the probe must then retry the other exec path instead of
+# reading the kill as "no interface".
 ksud_stub() {
     target=$1
     cat >"$target" <<'EOF'
@@ -72,6 +75,13 @@ case "$1" in
 late-load)
     case "$2" in
     --help)
+        if [ -n "${HARNESS_KSU_KILL_HELP:-}" ] && [ -r "$HARNESS_KSU_KILL_HELP" ]; then
+            n=$(cat "$HARNESS_KSU_KILL_HELP")
+            if [ "${n:-0}" -gt 0 ]; then
+                echo $((n-1)) >"$HARNESS_KSU_KILL_HELP"
+                exit 137
+            fi
+        fi
         if [ "${HARNESS_KSU_NO_INTERFACE:-}" = 1 ]; then
             echo "ksud: unrecognized subcommand" >&2
             exit 1
@@ -108,7 +118,8 @@ export HARNESS_MAGISKD=""
 export HARNESS_MAGISK_OK=""
 export HARNESS_KSU_KMI="android12-5.10"
 export HARNESS_KSU_NO_INTERFACE=""
-export HARNESS_KSU_PKG=""
+export HARNESS_KSU_PKG="1"
+export HARNESS_KSU_KILL_HELP=""
 
 # 1. Magisk first and ready: one attempt, no ksud invocation.
 rm -f "$HARNESS_KSU_ARGS" "$HARNESS_KSU_FLAG"
@@ -211,10 +222,39 @@ run_case ksu_no_manager 1 \
     "ksu|com.resukisu.resukisu|$WORK/ksud|android12-5.10"
 [ "$RC" -eq 0 ] || fail "ksu_no_manager: exit $RC"
 check_contains "$HARNESS_KSU_ARGS" \
-    "late-load --kmi android12-5.10 --allow-shell --package-name gl.ghostlock.no-manager"
+    "late-load --kmi android12-5.10 --allow-shell --package-name com.resukisu.resukisu"
+grep -q 'gl.ghostlock.no-manager' "$HARNESS_KSU_ARGS" && fail "ksu_no_manager: used no-manager package fallback"
 check_contains "$WORK/ksu_no_manager/core.log" \
     "manager stop: pkg=com.resukisu.resukisu"
-HARNESS_KSU_PKG=""
+HARNESS_KSU_PKG="1"
+
+# 11. The first probe is killed (exit 137) and answers nothing. That is the
+#     guard acting on the exec path, not the binary saying "no late-load":
+#     the probe retries the other path and the load still succeeds.
+rm -f "$HARNESS_KSU_ARGS" "$HARNESS_KSU_FLAG"
+echo 1 >"$WORK/kill_help"
+HARNESS_MAGISKD= HARNESS_MAGISK_OK= HARNESS_KSU_KILL_HELP="$WORK/kill_help"
+run_case probe_retry 1 \
+    "ksu|com.resukisu.resukisu|$WORK/ksud|android12-5.10"
+[ "$RC" -eq 0 ] || fail "probe_retry: exit $RC"
+check_contains "$WORK/probe_retry/core.log" "probe rc=137"
+check_contains "$WORK/probe_retry/core.log" "late-load interface confirmed (rc=0 --kmi=1 --allow-shell=1)"
+check_contains "$HARNESS_KSU_ARGS" "late-load --kmi android12-5.10 --allow-shell"
+check_contains "$OUTPUT" "handoff-target=ksu idx=1"
+HARNESS_KSU_KILL_HELP=""
+
+# 12. Every probe is killed: the interface is never confirmed, so the reason
+#     reported is the kill, and nothing is late-loaded with a guessed kmi.
+rm -f "$HARNESS_KSU_ARGS" "$HARNESS_KSU_FLAG"
+echo 99 >"$WORK/kill_all"
+HARNESS_MAGISKD= HARNESS_MAGISK_OK= HARNESS_KSU_KILL_HELP="$WORK/kill_all"
+run_case probe_killed 1 \
+    "ksu|com.resukisu.resukisu|$WORK/ksud|android12-5.10"
+[ "$RC" -eq 1 ] || fail "probe_killed: exit $RC"
+check_contains "$WORK/probe_killed/core.log" "late-load interface missing: rc=137"
+check_contains "$OUTPUT" "KernelSU late-load interface missing"
+grep -q 'late-load --kmi' "$HARNESS_KSU_ARGS" && fail "probe_killed: late-load --kmi was invoked"
+HARNESS_KSU_KILL_HELP=""
 
 if [ "$FAILED" -eq 0 ]; then
     echo "handoff_test: all cases passed"

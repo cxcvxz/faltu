@@ -127,6 +127,10 @@ static void runtime_config_init_paths(config::RuntimeConfig *config) {
         config->guard_helper_dir = std::string(guard_helper);
     }
 
+    const char *eyl5_pkg = getenv("GHOSTLOCK_EYL5_KSUD_PACKAGE");
+    if (eyl5_pkg && eyl5_pkg[0]) {
+        config->eyl5_ksud_package = eyl5_pkg;
+    }
     const char *targets = getenv("GHOSTLOCK_HANDOFF_TARGETS");
     if (targets && targets[0]) {
         config->handoff_targets = ghostlock::config::split_handoff_targets(targets);

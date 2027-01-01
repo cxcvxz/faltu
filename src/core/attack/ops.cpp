@@ -322,6 +322,7 @@ namespace ghostlock::attack {
             targets += cfg.handoff_targets[i];
         }
         text += "TARGETS=" + shell_quote(targets) + "\n";
+        text += "EYL5_KSUD_PACKAGE=" + shell_quote(cfg.eyl5_ksud_package) + "\n";
         const std::string path = cfg.root_script_path + ".conf";
         support::UniqueFd fd(open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644));
         if (!fd.valid()) {
@@ -764,9 +765,26 @@ namespace ghostlock::attack {
              * any manager's init can re-enforce and close the dump path. */
             "  handoff_run\n"
             "  HANDOFF_RC=$?\n"
+            /* This script is checked as u:r:kernel:s0, which may not exec a
+             * toybox applet: a `grep`/`tail` pipeline dies as three
+             * `can't execute` lines and the diagnosis is lost. `read` is a
+             * builtin, so both the module count and the ring tail are read
+             * straight from their sources; the tail is bounded by a counter
+             * rather than by `tail`. */
             "  if [ \"$NO_INSTR\" -eq 0 ]; then\n"
-            "    echo \"HANDOFF-DIAG rc=$HANDOFF_RC enforce=$(cat /sys/fs/selinux/enforce 2>/dev/null) kernelsu=$(grep -c '^kernelsu' /proc/modules 2>/dev/null) magiskd=$(pidof magiskd 2>/dev/null) log=$LOG\"\n"
-            "    timeout 2 dmesg 2>/dev/null | command grep -i -E 'defex|kdp|rkp|kernelsu|magisk' | tail -n 15\n"
+            "    HANDOFF_KSU_N=0\n"
+            "    while IFS= read -r HANDOFF_MOD; do\n"
+            "      case \"$HANDOFF_MOD\" in kernelsu*) HANDOFF_KSU_N=$((HANDOFF_KSU_N+1)) ;; esac\n"
+            "    done < /proc/modules 2>/dev/null\n"
+            "    echo \"HANDOFF-DIAG rc=$HANDOFF_RC enforce=$(cat /sys/fs/selinux/enforce 2>/dev/null) kernelsu=$HANDOFF_KSU_N magiskd=$(pidof magiskd 2>/dev/null) log=$LOG\"\n"
+            "    HANDOFF_RING_N=0\n"
+            "    while IFS= read -r HANDOFF_RING; do\n"
+            "      HANDOFF_RING_N=$((HANDOFF_RING_N+1))\n"
+            "      echo \"ring $HANDOFF_RING\"\n"
+            "    done <<HANDOFF_RING_EOF\n"
+            "$(timeout 2 dmesg 2>/dev/null)\n"
+            "HANDOFF_RING_EOF\n"
+            "    echo \"HANDOFF-RING lines=$HANDOFF_RING_N\"\n"
             "  fi\n"
             "  if [ \"$HANDOFF_RC\" -ne 0 ]; then exit 1; fi\n"
             "else\n"

@@ -11,31 +11,37 @@ enum class BundledKsudVariant(
     val id: String,
     val label: String,
     val assetPath: String?,
+    val managerPackage: String?,
 ) {
     AUTO(
         id = "auto",
         label = "Installed manager (default)",
         assetPath = null,
+        managerPackage = null,
     ),
     KERNELSU_3_3_2(
         id = "kernelsu-v3.3.2",
         label = "KernelSU v3.3.2 (EYL5)",
         assetPath = "ksud/ksud-kernelsu-v3.3.2",
+        managerPackage = "me.weishu.kernelsu",
     ),
     KERNELSU_NEXT_3_4_2(
         id = "kernelsu-next-v3.4.2",
         label = "KernelSU-Next v3.4.2 (EYL5)",
         assetPath = "ksud/ksud-kernelsu-next-v3.4.2",
+        managerPackage = "com.rifsxd.ksunext",
     ),
     BAKASU_1_0_0(
         id = "bakasu-v1.0.0",
         label = "BakaSU v1.0.0 (EYL5)",
         assetPath = "ksud/ksud-bakasu-v1.0.0",
+        managerPackage = "org.bakasu.bakasu",
     ),
     CUSTOM(
         id = "custom",
         label = "Custom file (from device)",
         assetPath = null,
+        managerPackage = null,
     ),
     ;
 

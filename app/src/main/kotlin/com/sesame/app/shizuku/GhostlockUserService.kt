@@ -546,7 +546,29 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
              * into the sidecar its shared core reads (its child has a fixed
              * envp, so the list cannot ride the environment). */
             val plan = HandoffWire.decodeAll(targets.toList())
-            val staged = stageHandoffTargets(plan, workDir, callback)
+            val bundled = com.sesame.app.data.BundledKsudVariant.fromId(ksudVariant)
+            val staged = stageHandoffTargets(plan, workDir, callback).toMutableList()
+            if (bundled.assetPath != null && bundled.managerPackage != null) {
+                val index = staged.indexOfFirst { it.manager is RootManager.Ksu }
+                require(index >= 0) { "selected EYL5 ksud requires a KernelSU target" }
+                val selected = staged[index]
+                val selectedManager = selected.manager as RootManager.Ksu
+                val selectedKsud = File(workDir, "ksud-eyl5")
+                require(com.sesame.app.data.BundledKsudVariant.copyTo(context, bundled, selectedKsud)) {
+                    "failed to stage selected EYL5 ksud: ${bundled.label}"
+                }
+                runCatching { Os.chmod(selectedKsud.absolutePath, 493) }
+                staged[index] = HandoffTarget(
+                    manager = selectedManager.copy(
+                        packageName = bundled.managerPackage,
+                        label = bundled.label,
+                        ksudPath = selectedKsud.absolutePath,
+                    ),
+                    source = selectedKsud.absolutePath,
+                    kmi = selected.kmi,
+                )
+                callback.onLog("<s> native handoff: selected EYL5 ksud=${bundled.label} pkg=${bundled.managerPackage}")
+            }
             require(staged.isNotEmpty()) { "no handoff target could be staged" }
             val targetsFile = File(workDir, "timer-targets.txt")
             targetsFile.writeText(HandoffWire.encodeTargets(staged))
@@ -579,6 +601,10 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
                 .apply {
                     environment()["HOME"] = workDir.absolutePath
                     environment()["TMPDIR"] = workDir.absolutePath
+                    val selectedEyl5 = com.sesame.app.data.BundledKsudVariant.fromId(ksudVariant)
+                    selectedEyl5.managerPackage?.let {
+                        environment()["GHOSTLOCK_EYL5_KSUD_PACKAGE"] = it
+                    }
                     /* Debug builds instrument the arm observer so a series needs
                      * no marker file or environment step; release builds leave it
                      * off.  The native prints one [obs] line per plant; see
@@ -708,7 +734,7 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
         } else if (bundled.assetPath != null) {
             val ksuPlan = plan.firstOrNull { it.manager is RootManager.Ksu }
             if (ksuPlan != null) {
-                File(samtimerDir, "ksu_pkg").writeText(ksuPlan.manager.packageName)
+                File(samtimerDir, "ksu_pkg").writeText(bundled.managerPackage ?: ksuPlan.manager.packageName)
                 File(samtimerDir, "ksu_kmi").apply {
                     val kmi = ksuPlan.kmi
                     if (!kmi.isNullOrBlank()) writeText(kmi) else delete()
@@ -719,7 +745,7 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
             require(copied && ksudDest.isFile) { "failed to stage bundled ksud: ${bundled.label}" }
             runCatching { Os.chmod(ksudDest.absolutePath, 493) }
             callback.onLog(
-                "<s> eyl5: staged bundled ksud=${bundled.label} pkg=${ksuPlan?.manager?.packageName ?: "auto"}",
+                "<s> eyl5: staged bundled ksud=${bundled.label} pkg=${bundled.managerPackage ?: ksuPlan?.manager?.packageName ?: "auto"}",
             )
         } else {
             val staged = if (plan.isNotEmpty()) stageHandoffTargets(plan, samtimerDir, callback) else emptyList()

@@ -1156,6 +1156,7 @@ class AndroidGhostlockRepository(context: Context) : GhostlockRepository {
                 runDir,
                 writeSidecar,
                 onCarrierRequest,
+                selectedKsudVariant(),
             )
         }
 
@@ -1952,6 +1953,7 @@ class AndroidGhostlockRepository(context: Context) : GhostlockRepository {
         runDir: String?,
         writeSidecar: (String, ByteArray) -> Boolean,
         onCarrierRequest: CarrierSelectionHandler?,
+        ksudVariant: String,
     ): Int {
         val workDir = filesDir
         return try {
@@ -1963,7 +1965,29 @@ class AndroidGhostlockRepository(context: Context) : GhostlockRepository {
              * precondition, so it is a run-start failure with a log line, not
              * the no-manager dialog. */
             logHandoff(plan, onLog, runDir)
-            val targets = stageHandoffTargets(plan, onLog)
+            val targets = stageHandoffTargets(plan, onLog).toMutableList()
+            val bundled = BundledKsudVariant.fromId(ksudVariant)
+            if (bundled.assetPath != null && bundled.managerPackage != null) {
+                val index = targets.indexOfFirst { it.manager is RootManager.Ksu }
+                require(index >= 0) { "selected EYL5 ksud requires a KernelSU target" }
+                val selected = targets[index]
+                val selectedManager = selected.manager as RootManager.Ksu
+                val selectedKsud = File(workDir, "ksud-eyl5")
+                require(BundledKsudVariant.copyTo(appContext, bundled, selectedKsud)) {
+                    "failed to stage selected EYL5 ksud: ${bundled.label}"
+                }
+                runCatching { Os.chmod(selectedKsud.absolutePath, 493) }
+                targets[index] = HandoffTarget(
+                    manager = selectedManager.copy(
+                        packageName = bundled.managerPackage,
+                        label = bundled.label,
+                        ksudPath = selectedKsud.absolutePath,
+                    ),
+                    source = selectedKsud.absolutePath,
+                    kmi = selected.kmi,
+                )
+                onLog("<k> native handoff: selected EYL5 ksud=${bundled.label} pkg=${bundled.managerPackage}")
+            }
             if (targets.isEmpty()) {
                 onLog("<k> error: no handoff target could be staged; refusing to start the exploit")
                 return 1
@@ -2233,6 +2257,9 @@ class AndroidGhostlockRepository(context: Context) : GhostlockRepository {
                      * victim's shell; the sidecar beside the script carries the
                      * same entries (the shell does not inherit this env). */
                     environment()[HandoffWire.EnvTargets] = HandoffWire.encodeTargets(targets)
+                    bundled.managerPackage?.let {
+                        environment()["GHOSTLOCK_EYL5_KSUD_PACKAGE"] = it
+                    }
                     /* The user-authoritative vr.ko choices; the native resolves Auto. */
                     environment()["GHOSTLOCK_VRKO_TAG_CLEAR"] = vrKoTagClear.wire
                     environment()["GHOSTLOCK_VRKO_SELINUX_BLOCK"] = vrKoSelinuxBlock.wire

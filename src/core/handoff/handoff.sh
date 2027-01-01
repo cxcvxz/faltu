@@ -34,6 +34,7 @@ VRKO_SELINUX_BLOCK="${VRKO_SELINUX_BLOCK:-auto}"
 MODULE_PATH="${MODULE_PATH:-}"
 MODULE_KO="${MODULE_KO:-}"
 TARGETS="${TARGETS:-}"
+EYL5_KSUD_PACKAGE="${EYL5_KSUD_PACKAGE:-}"
 # The directory a manager copy is exec'd from. Both OPPO guard generations act
 # on the exec path and only /data/local/tmp is exempt in both, so a knob here
 # exists for the host harness, not for production.
@@ -56,21 +57,39 @@ handoff_say() {
 # manager's stderr go to LOG; the kernel ring buffer and logcat add the reason
 # init_module or the detached loader gave up. Both run inside the permissive
 # window, before the restore.
+#
+# The script that runs this core is checked as u:r:kernel:s0, and that domain
+# may not exec a toybox applet (`grep`, `tail`, `cut`): the exec is denied, the
+# pipeline dies, and the diagnosis is three `can't execute` lines. So the dump
+# is raw -- the reader is the shell builtins alone, bounded by a counter rather
+# than by `tail`. Every dumped line carries HANDOFF_DIAG_PREFIX, so a reader of
+# the shared log can pick the evidence out of it afterwards.
+HANDOFF_DIAG_PREFIX='[diag] '
+diag_dump() {
+  dd_src="$1"
+  dd_max="${2:-400}"
+  dd_n=0
+  handoff_log "[!] ksu diagnostics: $dd_src"
+  # `read` is a builtin: no exec, so the loop works in the kernel domain.
+  while IFS= read -r dd_line; do
+    dd_n=$((dd_n+1))
+    handoff_log "${HANDOFF_DIAG_PREFIX}${dd_line}"
+    [ "$dd_n" -ge "$dd_max" ] && break
+  done <<DIAG_EOF
+$($3 2>/dev/null)
+DIAG_EOF
+  handoff_log "[!] ksu diagnostics: $dd_src lines=$dd_n"
+}
+
 handoff_diag_dmesg() {
-  handoff_log "[!] ksu diagnostics: kernel log tail"
-  timeout 2 dmesg 2>/dev/null |
-    command grep -iE 'kernelsu|module|vermagic|version magic|signature|blacklist|disallowed|denied|kallsyms|protected symbol' |
-    tail -n 60 |
-    while IFS= read -r hd_line; do handoff_log "  $hd_line"; done
+  # dmesg may be refused outright (dmesg_restrict); the reader reports the
+  # count it saw, so an empty tail is distinguishable from a denied one.
+  diag_dump 'kernel log tail' 400 "timeout 2 dmesg"
 }
 
 handoff_diag_logcat() {
   [ -x /system/bin/logcat ] || return 0
-  handoff_log "[!] ksu diagnostics: logcat tail"
-  timeout 2 /system/bin/logcat -d -t 120 2>/dev/null |
-    command grep -iE 'ksud|KernelSU|kernelsu|init_module|vermagic' |
-    tail -n 30 |
-    while IFS= read -r hd_line; do handoff_log "  $hd_line"; done
+  diag_dump 'logcat tail' 200 "timeout 2 /system/bin/logcat -d -t 200"
 }
 
 # One restore for every exit of the handoff phase. The DirtyFrag shell may set
@@ -212,6 +231,7 @@ sgpatch_load() {
 handoff_ksu() {
   hk_kmi="$1"
   hk_src="$2"
+  hk_manager_pkg="$3"
   handoff_log "[*] ksu env: modules_disabled=$(cat /proc/sys/kernel/modules_disabled 2>/dev/null) kptr_restrict=$(cat /proc/sys/kernel/kptr_restrict 2>/dev/null) dmesg_restrict=$(cat /proc/sys/kernel/dmesg_restrict 2>/dev/null) uid=$(id -u 2>/dev/null)"
   if ksu_ready; then
     handoff_log "[*] kernelsu already loaded; skipping late-load"
@@ -232,29 +252,85 @@ handoff_ksu() {
     rm -f "$hk_run" 2>/dev/null
     hk_run="$hk_src"
   fi
-  # The authoritative probe, after root: the app's preflight may have been
-  # refused (it cannot write the exempt directory as untrusted_app, and a
-  # guard kills an exec from /data/app), leaving only static tokens. Same
-  # contract as the app's scanner: `late-load --help` exits 0 and names both
-  # flags this script passes. A probe the guard killed answers nothing.
-  hk_help=$("$hk_run" late-load --help 2>&1)
-  hk_help_rc=$?
-  case "$hk_help" in *--kmi*) hk_if_kmi=1 ;; *) hk_if_kmi=0 ;; esac
-  case "$hk_help" in *--allow-shell*) hk_if_shell=1 ;; *) hk_if_shell=0 ;; esac
-  case "$hk_help" in *--package-name*) hk_if_pkg=1 ;; *) hk_if_pkg=0 ;; esac
-  if [ "$hk_help_rc" -ne 0 ] || [ "$hk_if_kmi" -ne 1 ] || [ "$hk_if_shell" -ne 1 ]; then
-    handoff_log "[!] late-load interface missing: rc=$hk_help_rc kmi=$hk_if_kmi allow-shell=$hk_if_shell source=$hk_src"
+  # One exec path for the probe, the KMI answer and the load. A Samsung family
+  # guard kills a root exec of a /data binary before it runs, which is why a
+  # probe of the copy answers 137 and reads as "no interface"; the same binary
+  # under an existing system path is what gets through. The bind is taken
+  # before the probe so the verdict describes the path the load will use, and
+  # it is detached on every exit -- `lmkd` is a live daemon, so the bound file
+  # must not outlive this function.
+  hk_mount=''
+  hk_bin="$hk_run"
+  if [ -e /system/bin/lmkd ] && mount --bind "$hk_run" /system/bin/lmkd 2>/dev/null; then
+    hk_mount=/system/bin/lmkd
+    hk_bin=/system/bin/lmkd
+    handoff_log "[*] ksud exec via bind mount $hk_mount"
+  else
+    handoff_log "[*] bind mount unavailable; exec from $hk_bin"
+  fi
+  hk_unmount() {
+    [ -n "$hk_mount" ] || return 0
+    umount -l "$hk_mount" 2>/dev/null
+    handoff_log "[*] bind mount released $hk_mount"
+    hk_mount=''
+  }
+  # A probe is a pure answer: it prints "<rc> <kmi> <allow-shell> <pkg> <no-daemon>"
+  # and never overwrites the caller's state, so a retry cannot erase the result
+  # it is being compared against.
+  hk_probe() {
+    hp_out=$(timeout 10 "$1" late-load --help 2>&1)
+    hp_rc=$?
+    hp_k=0; hp_s=0; hp_p=0; hp_d=1
+    case "$hp_out" in *--kmi*) hp_k=1 ;; esac
+    case "$hp_out" in *--allow-shell*) hp_s=1 ;; esac
+    case "$hp_out" in *--package-name*) hp_p=1 ;; esac
+    case "$hp_out" in *--no-daemon*) hp_d=0 ;; esac
+    printf '%s %s %s %s %s\n' "$hp_rc" "$hp_k" "$hp_s" "$hp_p" "$hp_d"
+  }
+  set -- $(hk_probe "$hk_bin")
+  hk_help_rc="$1"
+  hk_if_kmi="$2"
+  hk_if_shell="$3"
+  hk_if_pkg="$4"
+  hk_if_daemon="$5"
+  # A killed probe answered nothing, so the verdict needs the other path's
+  # answer too. A probe that ran and said "no --kmi/--allow-shell" is the
+  # binary's own answer and is final.
+  if [ "$hk_help_rc" -eq 137 ] || { [ "$hk_help_rc" -ne 0 ] && [ "$hk_if_kmi" -eq 0 ] && [ "$hk_if_shell" -eq 0 ]; }; then
+    hk_probe_path="$hk_run"
+    [ "$hk_run" = "$hk_bin" ] && hk_probe_path="$hk_src"
+    handoff_log "[!] probe rc=$hk_help_rc kmi=$hk_if_kmi allow-shell=$hk_if_shell via $hk_bin; retrying $hk_probe_path"
+    set -- $(hk_probe "$hk_probe_path")
+    hk_help_rc="$1"
+    hk_if_kmi="$2"
+    hk_if_shell="$3"
+    hk_if_pkg="$4"
+    hk_if_daemon="$5"
+  fi
+  if [ "$hk_help_rc" -ne 0 ] || [ "$hk_if_kmi" -ne 1 ] || [ "$hk_if_shell" -ne 1 ] || [ "$hk_if_pkg" -ne 1 ]; then
+    handoff_log "[!] late-load interface missing: rc=$hk_help_rc kmi=$hk_if_kmi allow-shell=$hk_if_shell package-name=$hk_if_pkg source=$hk_src"
     handoff_diag_dmesg
     handoff_say "[!] KernelSU late-load interface missing"
+    hk_unmount
     [ "$hk_run" = "$hk_src" ] || rm -f "$hk_run" 2>/dev/null
     return 4
   fi
   handoff_log "[*] late-load interface confirmed (rc=$hk_help_rc --kmi=$hk_if_kmi --allow-shell=$hk_if_shell)"
-  # The manager's own KMI, now that it can be asked. A first line that is not
-  # a KMI (an error banner, an empty answer) leaves the resolver's value.
-  hk_current=$("$hk_run" boot-info current-kmi 2>/dev/null | head -n 1)
+  # The manager's own KMI, now that it can be asked, from the same path. Only
+  # an `android<N>-<M>.<P>` token is an answer: the resolver's value already
+  # has that shape, and a longer uname string would fail the ko lookup.
+  # The answer is read line by line with a builtin `read`; a manager that
+  # prints extra lines contributes only its first.
+  hk_current=''
+  while IFS= read -r hk_line; do
+    [ -n "$hk_line" ] || continue
+    hk_current="$hk_line"
+    break
+  done <<HK_KMI
+$("$hk_bin" boot-info current-kmi 2>/dev/null)
+HK_KMI
   case "$hk_current" in
-    android[0-9]*-[0-9]*)
+    android[0-9]*-[0-9]*.[0-9]*)
       handoff_log "[*] kmi: manager answer '$hk_current' (resolver '$hk_kmi')"
       hk_kmi="$hk_current"
       ;;
@@ -262,7 +338,7 @@ handoff_ksu() {
       handoff_log "[*] kmi: no manager answer ('${hk_current:-empty}'); using '$hk_kmi'"
       ;;
   esac
-  handoff_log "[*] late-load kmi=$hk_kmi source=$hk_run"
+  handoff_log "[*] late-load kmi=$hk_kmi bin=$hk_bin source=$hk_run"
   chmod 755 "$hk_run" 2>/dev/null
   # ksud late-load finishes by `am force-stop` + `am start` on the manager
   # package. That foreground start backgrounds the calling app; while the app
@@ -273,33 +349,81 @@ handoff_ksu() {
   # point its restart at a non-existent package (no activity launch, the app
   # stays foreground) and stop the real manager separately without starting
   # it, so the user's next launch is fresh.
-  hk_pkg_skip='gl.ghostlock.no-manager'
+  hk_args="--kmi $hk_kmi --allow-shell"
   if [ "$hk_if_pkg" -eq 1 ]; then
-    "$hk_run" late-load --kmi "$hk_kmi" --allow-shell --package-name "$hk_pkg_skip" >>"${LOG:-/dev/null}" 2>&1
-  else
-    "$hk_run" late-load --kmi "$hk_kmi" --allow-shell >>"${LOG:-/dev/null}" 2>&1
+    case "$hk_manager_pkg" in
+      ''|*[!A-Za-z0-9_.]*)
+        handoff_log "[!] invalid manager package for --package-name: ${hk_manager_pkg:-empty}"
+        hk_unmount
+        [ "$hk_run" = "$hk_src" ] || rm -f "$hk_run" 2>/dev/null
+        return 4
+        ;;
+    esac
+    hk_args="$hk_args --package-name $hk_manager_pkg"
   fi
+  [ "$hk_if_daemon" -eq 0 ] && hk_args="$hk_args --no-daemon"
+  "$hk_bin" late-load $hk_args >>"${LOG:-/dev/null}" 2>&1
   hk_rc=$?
-  handoff_log "[*] late-load exit=$hk_rc"
+  handoff_log "[*] late-load exit=$hk_rc args=$hk_args bin=$hk_bin"
   if ! ksu_wait 20; then
-    # Samsung DEFEX kills a root exec of a /data binary; the same exec under a
-    # whitelisted system path is what gets through. The mount is detached
-    # immediately and lmkd never re-execs.
-    handoff_log '[*] late-load did not load; retrying via the /system/bin/lmkd bind mount'
-    umount -l /system/bin/lmkd 2>/dev/null
+    # A kill on the bound path (137) is the guard acting on the exec, not a
+    # refusal by the manager: re-take the mount and try once more. A /data exec
+    # is the one the guard is known to kill, so it is never the retry.
+    handoff_log "[*] late-load did not load (exit=$hk_rc); one more attempt via $hk_bin"
+    hk_unmount
     if [ -e /system/bin/lmkd ] && mount --bind "$hk_run" /system/bin/lmkd 2>>"${LOG:-/dev/null}"; then
-      if [ "$hk_if_pkg" -eq 1 ]; then
-        /system/bin/lmkd late-load --kmi "$hk_kmi" --allow-shell --package-name "$hk_pkg_skip" >>"${LOG:-/dev/null}" 2>&1
-      else
-        /system/bin/lmkd late-load --kmi "$hk_kmi" --allow-shell >>"${LOG:-/dev/null}" 2>&1
-      fi
+      hk_mount=/system/bin/lmkd
+      hk_bin=/system/bin/lmkd
+      "$hk_bin" late-load $hk_args >>"${LOG:-/dev/null}" 2>&1
       handoff_log "[*] mounted late-load exit=$?"
-      umount -l /system/bin/lmkd 2>/dev/null
+      hk_unmount
     else
-      handoff_log '[!] /system/bin/lmkd bind mount unavailable'
+      handoff_log '[!] /system/bin/lmkd bind mount unavailable for the retry'
     fi
   fi
+  hk_unmount
   if ksu_wait 50; then
+    if [ -n "$EYL5_KSUD_PACKAGE" ]; then
+      if [ "$hk_manager_pkg" != "$EYL5_KSUD_PACKAGE" ]; then
+        handoff_log "[!] EYL5 package mismatch: target=$hk_manager_pkg selected=$EYL5_KSUD_PACKAGE"
+        handoff_say "[!] selected EYL5 ksud package mismatch"
+        [ "$hk_run" = "$hk_src" ] || rm -f "$hk_run" 2>/dev/null
+        return 4
+      fi
+      if cp -f "$hk_run" /data/adb/ksud_stage 2>>"${LOG:-/dev/null}" &&
+         chmod 755 /data/adb/ksud_stage 2>>"${LOG:-/dev/null}" &&
+         /data/adb/ksud_stage install >>"${LOG:-/dev/null}" 2>&1; then
+        if [ -x /data/adb/ksud ]; then
+          handoff_log "[+] EYL5 ksud installed: /data/adb/ksud package=$hk_manager_pkg"
+        else
+          handoff_log "[!] EYL5 ksud install returned success but /data/adb/ksud is not executable"
+          handoff_say "[!] EYL5 ksud install verification failed"
+          [ "$hk_run" = "$hk_src" ] || rm -f "$hk_run" 2>/dev/null
+          return 4
+        fi
+      else
+        handoff_log "[!] EYL5 ksud install failed package=$hk_manager_pkg"
+        handoff_say "[!] EYL5 ksud install failed"
+        [ "$hk_run" = "$hk_src" ] || rm -f "$hk_run" 2>/dev/null
+        return 4
+      fi
+      hk_crowned=0
+      while IFS= read -r hk_line; do
+        case "$hk_line" in
+          *"Crowning manager: $hk_manager_pkg"*) hk_crowned=1; break ;;
+        esac
+      done <<HK_CROWN
+$(timeout 2 dmesg 2>/dev/null)
+HK_CROWN
+      if [ "$hk_crowned" -eq 1 ]; then
+        handoff_log "[+] manager crowned: $hk_manager_pkg"
+      else
+        handoff_log "[!] manager crown not verified: expected=$hk_manager_pkg"
+        handoff_say "[!] manager crown verification failed"
+        [ "$hk_run" = "$hk_src" ] || rm -f "$hk_run" 2>/dev/null
+        return 4
+      fi
+    fi
     if [ "$hk_if_pkg" -eq 1 ] && [ -n "${hp_pkg:-}" ]; then
       case "$hp_pkg" in
         *[!A-Za-z0-9_.]*) ;;
@@ -308,7 +432,13 @@ handoff_ksu() {
           # answers "Can't find service: activity"), so stop the old manager
           # process directly; without its activity start it does not steal the
           # foreground and the next user launch is fresh.
-          hp_mpid=$(pidof "$hp_pkg" 2>/dev/null | head -n 1)
+          # `pidof` is a toybox applet and this domain may not exec one, so a
+          # multi-pid answer is read with a builtin read rather than `head`.
+          hp_pids=$(pidof "$hp_pkg" 2>/dev/null)
+          hp_mpid=''
+          read -r hp_mpid _ <<HP_PIDS
+$hp_pids
+HP_PIDS
           if [ -n "$hp_mpid" ]; then
             kill -9 "$hp_mpid" 2>/dev/null
             hp_mrc=$?
@@ -323,12 +453,19 @@ handoff_ksu() {
     hk_out=0
   else
     handoff_log "[!] late-load did not load kernelsu (exit=$hk_rc)"
-    handoff_log "[*] /proc/modules kernelsu: $(command grep '^kernelsu ' /proc/modules 2>/dev/null | head -n 1)"
+    # No `grep`/`head` here: this domain may not exec a toybox applet, and the
+    # whole-module list is short enough to read with builtins.
+    hk_mods=''
+    while IFS= read -r hk_line; do
+      case "$hk_line" in kernelsu*) hk_mods="$hk_mods; $hk_line" ;; esac
+    done < /proc/modules 2>/dev/null
+    handoff_log "[*] /proc/modules kernelsu: ${hk_mods#; }"
     handoff_diag_dmesg
     handoff_diag_logcat
     handoff_say "[!] KernelSU module not loaded"
     hk_out=1
   fi
+  hk_unmount
   [ "$hk_run" = "$hk_src" ] || rm -f "$hk_run" 2>/dev/null
   return "$hk_out"
 }
@@ -434,7 +571,7 @@ handoff_run() {
         ;;
       ksu)
         if [ -n "$hp_src" ] && [ -n "$hp_kmi" ]; then
-          handoff_ksu "$hp_kmi" "$hp_src"
+          handoff_ksu "$hp_kmi" "$hp_src" "$hp_pkg"
           hr_rc=$?
         fi
         if ksu_ready; then hr_ready=1; fi
