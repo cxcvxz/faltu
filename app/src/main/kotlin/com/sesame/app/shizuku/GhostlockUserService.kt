@@ -416,6 +416,7 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
         mode: String,
         targets: Array<String>,
         vrTagClear: String,
+        ksudVariant: String,
         callback: IGhostlockCallback,
     ) {
         if (!running.compareAndSet(false, true)) {
@@ -424,7 +425,9 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
             return
         }
         Thread({
-            val outcome = runCatching { runTimerBlocking(profileJson, mode, targets, vrTagClear, callback) }
+            val outcome = runCatching {
+                runTimerBlocking(profileJson, mode, targets, vrTagClear, ksudVariant, callback)
+            }
                 .getOrElse { error ->
                     runCatching { callback.onLog("<s> error: ${error.message}") }
                     1
@@ -493,6 +496,7 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
         mode: String,
         targets: Array<String>,
         vrTagClear: String,
+        ksudVariant: String,
         callback: IGhostlockCallback,
     ): Int {
         require(Process.myUid() == Process.SHELL_UID) {
@@ -515,7 +519,7 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
             Os.uname().release == EYL5_RELEASE &&
             umhRootLib.isFile
         ) {
-            return runEyl5UmhRootBlocking(umhRootLib, targets, callback)
+            return runEyl5UmhRootBlocking(umhRootLib, targets, ksudVariant, callback)
         }
         val binary = File(context.applicationInfo.nativeLibraryDir, "libtimer.so")
         require(binary.isFile) { "missing timer binary: ${binary.absolutePath}" }
@@ -670,6 +674,7 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
     private fun runEyl5UmhRootBlocking(
         umhRootLib: File,
         targets: Array<String>,
+        ksudVariant: String,
         callback: IGhostlockCallback,
     ): Int {
         val samtimerDir = File("/data/local/tmp/samtimer").apply {
@@ -679,21 +684,64 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
 
         val ksudDest = File(samtimerDir, "ksud")
         val plan = HandoffWire.decodeAll(targets.toList())
-        val staged = if (plan.isNotEmpty()) stageHandoffTargets(plan, samtimerDir, callback) else emptyList()
-        val ksuTarget = staged.firstOrNull { it.manager is RootManager.Ksu }
-        if (ksuTarget != null) {
-            val stagedFile = File(ksuTarget.source)
-            if (stagedFile.absolutePath != ksudDest.absolutePath) {
-                ksudDest.delete()
-                stagedFile.inputStream().use { input -> ksudDest.outputStream().use { input.copyTo(it) } }
+        val bundled = com.sesame.app.data.BundledKsudVariant.fromId(ksudVariant)
+        if (bundled == com.sesame.app.data.BundledKsudVariant.CUSTOM) {
+            val ksuPlan = plan.firstOrNull { it.manager is RootManager.Ksu }
+            if (ksuPlan != null) {
+                File(samtimerDir, "ksu_pkg").writeText(ksuPlan.manager.packageName)
+                File(samtimerDir, "ksu_kmi").apply {
+                    val kmi = ksuPlan.kmi
+                    if (!kmi.isNullOrBlank()) writeText(kmi) else delete()
+                }
             }
+            val customPath = com.sesame.app.data.BundledKsudVariant.customPathOf(ksudVariant)
+            val customSrc = customPath?.let(::File)
+            require(customSrc != null && customSrc.isFile) {
+                "custom ksud file missing: ${customPath ?: "(none)"}"
+            }
+            ksudDest.delete()
+            customSrc.inputStream().use { input -> ksudDest.outputStream().use { input.copyTo(it) } }
             runCatching { Os.chmod(ksudDest.absolutePath, 493) }
-            File(samtimerDir, "ksu_pkg").writeText(ksuTarget.manager.packageName)
-            callback.onLog("<s> eyl5: staged ksud for ${ksuTarget.manager.packageName}")
+            callback.onLog(
+                "<s> eyl5: staged custom ksud=${customSrc.absolutePath} size=${ksudDest.length()} pkg=${ksuPlan?.manager?.packageName ?: "auto"}",
+            )
+        } else if (bundled.assetPath != null) {
+            val ksuPlan = plan.firstOrNull { it.manager is RootManager.Ksu }
+            if (ksuPlan != null) {
+                File(samtimerDir, "ksu_pkg").writeText(ksuPlan.manager.packageName)
+                File(samtimerDir, "ksu_kmi").apply {
+                    val kmi = ksuPlan.kmi
+                    if (!kmi.isNullOrBlank()) writeText(kmi) else delete()
+                }
+            }
+            ksudDest.delete()
+            val copied = com.sesame.app.data.BundledKsudVariant.copyTo(context, bundled, ksudDest)
+            require(copied && ksudDest.isFile) { "failed to stage bundled ksud: ${bundled.label}" }
+            runCatching { Os.chmod(ksudDest.absolutePath, 493) }
+            callback.onLog(
+                "<s> eyl5: staged bundled ksud=${bundled.label} pkg=${ksuPlan?.manager?.packageName ?: "auto"}",
+            )
         } else {
-            require(ksudDest.isFile) { "missing ksud at ${ksudDest.absolutePath}" }
-            runCatching { Os.chmod(ksudDest.absolutePath, 493) }
-            callback.onLog("<s> eyl5: using pre-staged ${ksudDest.absolutePath}")
+            val staged = if (plan.isNotEmpty()) stageHandoffTargets(plan, samtimerDir, callback) else emptyList()
+            val ksuTarget = staged.firstOrNull { it.manager is RootManager.Ksu }
+            if (ksuTarget != null) {
+                File(samtimerDir, "ksu_pkg").writeText(ksuTarget.manager.packageName)
+                File(samtimerDir, "ksu_kmi").apply {
+                    val kmi = ksuTarget.kmi
+                    if (!kmi.isNullOrBlank()) writeText(kmi) else delete()
+                }
+                val stagedFile = File(ksuTarget.source)
+                if (stagedFile.absolutePath != ksudDest.absolutePath) {
+                    ksudDest.delete()
+                    stagedFile.inputStream().use { input -> ksudDest.outputStream().use { input.copyTo(it) } }
+                }
+                runCatching { Os.chmod(ksudDest.absolutePath, 493) }
+                callback.onLog("<s> eyl5: staged ksud for ${ksuTarget.manager.packageName}")
+            } else {
+                require(ksudDest.isFile) { "missing ksud at ${ksudDest.absolutePath}" }
+                runCatching { Os.chmod(ksudDest.absolutePath, 493) }
+                callback.onLog("<s> eyl5: using pre-staged ${ksudDest.absolutePath}")
+            }
         }
 
         val umhBin = File(samtimerDir, "umh-root")
@@ -734,17 +782,18 @@ class GhostlockUserService(private val context: Context) : IGhostlockUserService
         while (System.currentTimeMillis() < deadline) {
             val outText = runCatching { if (logFile.isFile) logFile.readText() else "" }.getOrDefault("")
             val kdpText = runCatching { if (kdpLog.isFile) kdpLog.readText() else "" }.getOrDefault("")
-            if (outText.contains("KSU_LOADED") || kdpText.contains("[ksu] module live")) {
-                outcome = TimerVerdict.Success
-                break
-            }
+            val ksuLoaded = outText.contains("KSU_LOADED") || kdpText.contains("[ksu] module live")
             if (outText.contains("KSU_MISSING") || outText.contains("parking without reap")) {
                 outcome = TimerVerdict.ParkedFailure
                 break
             }
+            if (outText.contains("PARKED_AFTER_SUCCESS") || outText.contains("[+] done")) {
+                outcome = if (ksuLoaded) TimerVerdict.Success else TimerVerdict.ParkedFailure
+                break
+            }
             if (!process.isAlive) {
                 val exit = process.exitValue()
-                outcome = if (exit == 0 && (outText.contains("KSU_LOADED") || kdpText.contains("[ksu] module live"))) {
+                outcome = if (exit == 0 && ksuLoaded) {
                     TimerVerdict.Success
                 } else {
                     TimerVerdict.ParkedFailure

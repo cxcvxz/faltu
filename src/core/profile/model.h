@@ -129,6 +129,10 @@ namespace ghostlock::profile {
          * the timer's vivo hooks_defend neutraliser only at runtime when
          * kptr_restrict is 2. */
         uint64_t kptr_restrict = 0;
+        /* Optional Samsung DEFEX globals (0 when absent on non-Samsung kernels):
+         * cleared between W1 (SELinux permissive) and W2 (cred overwrite). */
+        uint64_t defex_features = 0;
+        uint64_t defex_creds_ready = 0;
     };
 
     struct KernelMisc {

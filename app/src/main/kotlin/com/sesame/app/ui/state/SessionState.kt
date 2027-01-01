@@ -79,6 +79,8 @@ data class SessionState(
         val shizukuInstalled: Boolean = false,
         /** Root-manager choice (package name); null means Auto. */
         val selectedManagerPackage: String? = null,
+        /** Bundled EYL5 ksud variant id (`auto` uses the installed manager's ksud). */
+        val selectedKsudVariant: String = "auto",
     )
 
     /** The persisted run knobs, as the run-settings and advanced screens edit them. */

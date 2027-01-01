@@ -71,6 +71,14 @@ interface GhostlockRepository {
 
     fun setSelectedManagerPackage(packageName: String?)
 
+    /** Bundled EYL5 ksud variant id (`auto` uses the installed manager's ksud). */
+    fun selectedKsudVariant(): String
+
+    fun setSelectedKsudVariant(id: String)
+
+    /** Copies a user-picked custom ksud binary from a content URI to shell-readable storage. */
+    suspend fun importCustomKsud(uri: String): String?
+
     suspend fun parseSource(
         input: String,
         xblPath: String? = null,

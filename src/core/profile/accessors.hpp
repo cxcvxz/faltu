@@ -22,6 +22,20 @@ namespace ghostlock::profile {
         return ghostlock::kernel::KIMAGE_TEXT_BASE + values->offsets.sig_enforce;
     }
 
+    /* Optional Samsung DEFEX targets (`kernel.symbols.defex_features`,
+     * `kernel.symbols.defex_creds_ready`). 0 when absent. */
+    inline uintptr_t defex_features_image() {
+        const kernel_offsets *values = ghostlock::session::g_exploit_session.profile.values();
+        if (!values || values->offsets.defex_features == 0) return 0;
+        return ghostlock::kernel::KIMAGE_TEXT_BASE + values->offsets.defex_features;
+    }
+
+    inline uintptr_t defex_creds_ready_image() {
+        const kernel_offsets *values = ghostlock::session::g_exploit_session.profile.values();
+        if (!values || values->offsets.defex_creds_ready == 0) return 0;
+        return ghostlock::kernel::KIMAGE_TEXT_BASE + values->offsets.defex_creds_ready;
+    }
+
     inline uintptr_t slide_nfulnl_logger() {
         return ghostlock::session::g_exploit_session.addresses.data_alias(slide_nfulnl_logger_image());
     }

@@ -396,6 +396,8 @@
     <string name="templates_section">模板（参考，未填写）</string>
     <string name="manager_label">root管理器</string>
     <string name="manager_summary_auto">自动（推荐）</string>
+    <string name="ksud_variant_label">EYL5 ksud 二进制</string>
+    <string name="ksud_variant_picker_title">选择 EYL5 ksud 二进制</string>
     <string name="manager_picker_title">root管理器</string>
     <string name="manager_picker_empty">请安装受支持的 KernelSU 系 root 管理器。</string>
     <string name="manager_picker_app_list_message">请允许读取应用列表权限以找到 root 管理器。</string>

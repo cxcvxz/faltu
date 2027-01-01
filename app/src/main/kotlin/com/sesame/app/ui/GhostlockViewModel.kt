@@ -167,7 +167,7 @@ private data class AppState(
 )
 
 enum class DocumentRequest {
-    SelectProfile, BootImage, XblImage, PayloadImage, UefiImage, VendorBootImage, DtboImage,
+    SelectProfile, BootImage, XblImage, PayloadImage, UefiImage, VendorBootImage, DtboImage, CustomKsud,
 }
 
 /** The initial source-choice dialog (OTA URL vs local image). */
@@ -264,6 +264,7 @@ class GhostlockViewModel(
         override fun close() = onCloseAdvanced()
         override fun openRunSettings() = onOpenRunSettings()
         override fun openManagerPicker() = onOpenManagerPicker()
+        override fun openKsudVariantPicker() = onOpenKsudVariantPicker()
         override fun openParameters() = onOpenParameters()
         override fun openMeasurements() = onOpenMeasurements()
         override fun debugKernelLogChanged(enabled: Boolean) = onDebugKernelLogChanged(enabled)
@@ -410,6 +411,7 @@ class GhostlockViewModel(
 
     /** Root-manager picker: open flag and the scanned candidates. */
     private var managerPickerOpen = false
+    private var ksudVariantPickerOpen = false
     private var managerChoices: List<RootManagerCandidate> = emptyList()
 
     /** The route picker's open list; non-null while its dialog is up. */
@@ -2488,6 +2490,24 @@ class GhostlockViewModel(
             DocumentRequest.SelectProfile -> selectExternalProfile(uri)
             DocumentRequest.BootImage -> stageBoot(uri)
             DocumentRequest.PayloadImage -> stagePayload(uri)
+            DocumentRequest.CustomKsud -> viewModelScope.launch {
+                val path = repository.importCustomKsud(uri)
+                if (path != null) {
+                    repository.setSelectedKsudVariant(com.sesame.app.data.BundledKsudVariant.CUSTOM.id)
+                    mutableState.update {
+                        it.copy(
+                            session = it.session.copy(
+                                access = it.session.access.copy(
+                                    selectedKsudVariant = com.sesame.app.data.BundledKsudVariant.CUSTOM.id,
+                                ),
+                            ),
+                        )
+                    }
+                    send(GhostlockEffect.ToastText("Custom ksud staged"))
+                } else {
+                    send(GhostlockEffect.ToastText("Failed to read custom ksud file"))
+                }
+            }
             /* A sidecar pick whose question is no longer pending is ignored. */
             DocumentRequest.XblImage,
             DocumentRequest.UefiImage,
@@ -2550,7 +2570,44 @@ class GhostlockViewModel(
         }
     }
 
+    fun onOpenKsudVariantPicker() {
+        val variants = com.sesame.app.data.BundledKsudVariant.entries
+        val selected = repository.selectedKsudVariant()
+        val currentIndex = variants.indexOfFirst { it.id == selected }.coerceAtLeast(0)
+        ksudVariantPickerOpen = true
+        mutableState.update {
+            it.copy(
+                overlay = it.overlay.copy(dialog = AppDialog.ListDialog(
+                    titleRes = R.string.ksud_variant_picker_title,
+                    items = variants.map { v -> v.label },
+                    leadingResId = null,
+                    currentIndex = currentIndex,
+                )),
+            )
+        }
+    }
+
     fun onDialogItemSelected(index: Int) {
+        if (ksudVariantPickerOpen) {
+            ksudVariantPickerOpen = false
+            val choice = com.sesame.app.data.BundledKsudVariant.entries.getOrNull(index)
+                ?: com.sesame.app.data.BundledKsudVariant.AUTO
+            if (choice == com.sesame.app.data.BundledKsudVariant.CUSTOM) {
+                dismissDialog()
+                send(GhostlockEffect.PickDocument(DocumentRequest.CustomKsud))
+                return
+            }
+            repository.setSelectedKsudVariant(choice.id)
+            mutableState.update {
+                it.copy(
+                    session = it.session.copy(
+                        access = it.session.access.copy(selectedKsudVariant = choice.id),
+                    ),
+                )
+            }
+            dismissDialog()
+            return
+        }
         if (managerPickerOpen) {
             val choice = if (index == 0) null else managerChoices.getOrNull(index - 1)
             if (choice != null && !choice.feasible) {
@@ -2560,6 +2617,7 @@ class GhostlockViewModel(
                 return
             }
             managerPickerOpen = false
+        ksudVariantPickerOpen = false
             val packageName = choice?.packageName
             repository.setSelectedManagerPackage(packageName)
             mutableState.update { it.copy(
@@ -3158,6 +3216,7 @@ class GhostlockViewModel(
                             repository.shizukuInstalled()
                         }.getOrDefault(false),
                         selectedManagerPackage = repository.selectedManagerPackage(),
+                        selectedKsudVariant = repository.selectedKsudVariant(),
                     ),
                     support = it.session.support.copy(
                         hasProfile = loaded?.hasProfile ?: false,
@@ -3396,6 +3455,7 @@ class GhostlockViewModel(
 
     private fun dismissDialog() {
         managerPickerOpen = false
+        ksudVariantPickerOpen = false
         mutableState.update { it.copy(overlay = it.overlay.copy(dialog = null)) }
         /* One overlay at a time: the startup app-list rationale deferred behind
          * the notification rationale (or any other dialog) is offered now. */

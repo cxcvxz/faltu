@@ -36,6 +36,7 @@ interface AdvancedActions {
     fun close()
     fun openRunSettings()
     fun openManagerPicker()
+    fun openKsudVariantPicker()
     fun openParameters()
     fun openMeasurements()
     fun debugKernelLogChanged(enabled: Boolean)

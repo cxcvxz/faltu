@@ -183,6 +183,16 @@ internal fun AdvancedScreen(
                     )
                 }
             }
+            item(key = "ksudVariant") {
+                Card {
+                    ArrowPreference(
+                        title = stringResource(R.string.ksud_variant_label),
+                        summary = com.sesame.app.data.BundledKsudVariant
+                            .fromId(state.access.selectedKsudVariant).label,
+                        onClick = actions::openKsudVariantPicker,
+                    )
+                }
+            }
             item(key = "override") {
                 Card {
                     ArrowPreference(

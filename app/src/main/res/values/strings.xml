@@ -402,6 +402,8 @@
     <string name="templates_section">Templates (reference, unfilled)</string>
     <string name="manager_label">Root manager</string>
     <string name="manager_summary_auto">Auto (recommended)</string>
+    <string name="ksud_variant_label">EYL5 ksud binary</string>
+    <string name="ksud_variant_picker_title">Select EYL5 ksud binary</string>
     <string name="manager_picker_title">Root manager</string>
     <string name="manager_picker_empty">Install a supported KernelSU-family root manager.</string>
     <string name="manager_picker_app_list_message">Allow the app-list permission to find your root manager.</string>

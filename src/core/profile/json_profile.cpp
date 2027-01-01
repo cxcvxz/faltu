@@ -261,6 +261,7 @@ namespace ghostlock::json_profile {
             "boot_id",        "panic_on_warn",   "root_user",
             "init_user_ns",   "init_ucounts",    "init_groups",
             "sig_enforce",    "kptr_restrict",
+            "defex_features", "defex_creds_ready",
         };
         const char *const kStructKeys[] = {
             "task", "cred", "waiter", "rt_mutex", "selinux_state",
@@ -410,6 +411,8 @@ namespace ghostlock::json_profile {
                 {"boot_id", &out->offsets.slide_boot_id},
                 {"sig_enforce", &out->offsets.sig_enforce},
                 {"kptr_restrict", &out->offsets.kptr_restrict},
+                {"defex_features", &out->offsets.defex_features},
+                {"defex_creds_ready", &out->offsets.defex_creds_ready},
             };
             for (const auto &entry: table) {
                 unsigned long long value = 0;

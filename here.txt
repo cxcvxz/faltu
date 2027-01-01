@@ -1,0 +1,29 @@
+ What Is Missing or Failing in Your Log
+
+
+In your log, the parent ksud late-load invocation exits with rc=0 at [A+16418ms], and KSU_LOADED fires at [A+16583ms]. However, per userspace/ksud/src/late_load.rs in tiann/KernelSU, ksud late-load calls utils::daemonize(false) and utils::reset_std() immediately after loading kernelsu.ko, meaning all subsequent post-load stages happen asynchronously in the background without logging to stdout:
+SELinux Policy Patching & restorecon (load_sepolicy_rule / utils::install). ksud must inject the u:r:ksu:s0 domain rules into the live SELinux policy, copy ksud to /data/adb/ksud, and run restorecon on /data/adb/ksu.
+Manager Crowning & UID Allowlist Registration. Even though you passed --package-name me.weishu.kernelsu, the kernel driver (kernelsu.ko) must locate /data/app/.../me.weishu.kernelsu.../base.apk, verify its signing certificate hash, and log Crowning manager: uid=10xxx in dmesg.
+Synchronous Completion Wait (--no-daemon / Readiness Poll). As documented in tiann/KernelSU Issue #4090 and the SamTimer chain, restoring selinux_state to Enforcing immediately after KSU_LOADED (before ksud's background child finishes loading sepolicy rules and crowning the manager) aborts or blocks the remaining steps. Your log jumps straight from module live (16620ms) to cleanup: forged-cred sweep (16620ms) and verdict=0 (16942ms) with no wait/poll for manager crowning or SELinux restoration.Here are the documentation file locations:
+for correct logic see the native sesame and then fix the issues and rebuild the apk release
+  Sesame (x216b-experiment)
+
+  • UMH pipeline:
+      • x216b-experiment/docs/analysis/kdp-umh-root-stage-plan.md
+      • x216b-experiment/docs/analysis/umh-carrier-node-selection-plan.md
+      • x216b-experiment/docs/analysis/kdp-delivery-oracle-plan.md
+  • timer.c pipeline & flow:
+      • x216b-experiment/docs/analysis/timer-w3-app-delivery-plan.md
+      • x216b-experiment/docs/analysis/timer-killable-timing-plan.md
+      • x216b-experiment/docs/analysis/timer-killable-ordered-release-plan.md
+      • x216b-experiment/docs/analysis/timer-runtime-slide-plan.md
+      • x216b-experiment/docs/analysis/timer-parked-holder-protection-plan.md
+      • x216b-experiment/docs/analysis/timer-cpu-layout-coherence-plan.md
+      • x216b-experiment/docs/analysis/timer-cpu-allocation-spec.md
+      • x216b-experiment/docs/analysis/timer-gate-rendezvous-plan.md
+      • x216b-experiment/docs/analysis/timer-cred-security-blob.md
+  • Shizuku, KernelSU late-load & ksud handoff:
+      • x216b-experiment/docs/analysis/handoff-resolution-plan.md
+      • x216b-experiment/docs/analysis/ksud-manager-packages.md
+      • x216b-experiment/docs/analysis/manual-shizuku-and-native-cpu-pair-plan.md
+      • x216b-experiment/src/core/handoff/handoff.sh

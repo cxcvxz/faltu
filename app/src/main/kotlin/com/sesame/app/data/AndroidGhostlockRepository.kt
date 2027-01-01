@@ -104,6 +104,7 @@ class AndroidGhostlockRepository(context: Context) : GhostlockRepository {
         const val PrefDebugKernelLogEnabled = "debug_kernel_log_enabled"
         /** Root-manager choice (package name); absent means Auto. */
         const val PrefManagerPackage = "manager_package"
+        const val PrefKsudVariant = "eyl5_ksud_variant"
 
         /** The boot a timer attempt last ran on; a same-boot retry is refused. */
         const val PrefTimerAttemptBoot = "timer_attempt_boot_id"
@@ -231,6 +232,29 @@ class AndroidGhostlockRepository(context: Context) : GhostlockRepository {
             if (packageName.isNullOrBlank()) remove(PrefManagerPackage)
             else putString(PrefManagerPackage, packageName)
         }
+    }
+
+    override fun selectedKsudVariant(): String =
+        preferences.getString(PrefKsudVariant, BundledKsudVariant.AUTO.id)
+            ?: BundledKsudVariant.AUTO.id
+
+    override fun setSelectedKsudVariant(id: String) {
+        preferences.edit {
+            putString(PrefKsudVariant, BundledKsudVariant.fromId(id).id)
+        }
+    }
+
+    override suspend fun importCustomKsud(uri: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val parsed = android.net.Uri.parse(uri)
+            val dest = BundledKsudVariant.customFile(appContext)
+            dest.parentFile?.mkdirs()
+            appContext.contentResolver.openInputStream(parsed)?.use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            } ?: return@withContext null
+            if (!dest.isFile || dest.length() == 0L) return@withContext null
+            dest.absolutePath
+        }.getOrNull()
     }
 
     override fun profileController(): ProfileConfigController = profileController
@@ -1149,7 +1173,7 @@ class AndroidGhostlockRepository(context: Context) : GhostlockRepository {
             archivedLog(
                 "<s> timer document ${document.length}B sha256=${sha256Of(document)}",
             )
-            shizukuRunner.runTimer(document, "probe", emptyList(), vrKoTagClear.wire, archivedLog)
+            shizukuRunner.runTimer(document, "probe", emptyList(), vrKoTagClear.wire, "auto", archivedLog)
         }
     }
 
@@ -1214,11 +1238,19 @@ class AndroidGhostlockRepository(context: Context) : GhostlockRepository {
                 "<s> timer document ${document.length}B sha256=${sha256Of(document)} mode=$mode",
             )
             logHandoff(plan, archivedLog, null)
+            val ksudWire = selectedKsudVariant().let { id ->
+                if (id == BundledKsudVariant.CUSTOM.id) {
+                    "custom:${BundledKsudVariant.customFile(appContext).absolutePath}"
+                } else {
+                    id
+                }
+            }
             shizukuRunner.runTimer(
                 document,
                 mode,
                 HandoffWire.encode(plan),
                 vrKoTagClear.wire,
+                ksudWire,
                 archivedLog,
             )
         }
