@@ -390,9 +390,15 @@ HK_KMI
         [ "$hk_run" = "$hk_src" ] || rm -f "$hk_run" 2>/dev/null
         return 4
       fi
+      hk_install_rc=1
       if cp -f "$hk_run" /data/adb/ksud_stage 2>>"${LOG:-/dev/null}" &&
          chmod 755 /data/adb/ksud_stage 2>>"${LOG:-/dev/null}" &&
-         /data/adb/ksud_stage install >>"${LOG:-/dev/null}" 2>&1; then
+         mount --bind /data/adb/ksud_stage /system/bin/lmkd 2>>"${LOG:-/dev/null}"; then
+        /system/bin/lmkd install >>"${LOG:-/dev/null}" 2>&1
+        hk_install_rc=$?
+        umount -l /system/bin/lmkd 2>>"${LOG:-/dev/null}"
+      fi
+      if [ "$hk_install_rc" -eq 0 ]; then
         if [ -x /data/adb/ksud ]; then
           handoff_log "[+] EYL5 ksud installed: /data/adb/ksud package=$hk_manager_pkg"
         else
