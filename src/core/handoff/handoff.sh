@@ -391,6 +391,7 @@ HK_KMI
         return 4
       fi
       hk_install_rc=1
+      mkdir -p /data/adb 2>>"${LOG:-/dev/null}"
       if cp -f "$hk_run" /data/adb/ksud_stage 2>>"${LOG:-/dev/null}" &&
          chmod 755 /data/adb/ksud_stage 2>>"${LOG:-/dev/null}" &&
          mount --bind /data/adb/ksud_stage /system/bin/lmkd 2>>"${LOG:-/dev/null}"; then
